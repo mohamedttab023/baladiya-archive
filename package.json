@@ -1,0 +1,94 @@
+{
+  "name": "baladiya-archive",
+  "productName": "أرشيف البلدية",
+  "version": "1.0.0",
+  "description": "نظام إدارة أرشيف البلدية — تطبيق سطح مكتب ويندوز بقاعدة بيانات SQLite محلية وتنظيم مرن للمصالح والتبويبات والرفوف والعلب والملفات",
+  "main": "electron/main.js",
+  "author": "مصلحة الأرشيف البلدي",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "electron:start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win --x64",
+    "dist:win:dir": "npm run build && electron-builder --win --x64 --dir"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.0.11",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "dz.baladiya.archive",
+    "productName": "BaladiyaArchive",
+    "copyright": "Copyright © 2026 مصلحة الأرشيف البلدي",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "node_modules/sql.js/dist/sql-wasm.wasm",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/sql.js/dist/sql-wasm.wasm",
+        "to": "sql-wasm.wasm"
+      }
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/sql.js/dist/sql-wasm.wasm"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "أرشيف البلدية",
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": [
+        "en_US",
+        "fr_FR",
+        "ar_SA"
+      ],
+      "artifactName": "BaladiyaArchive-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "BaladiyaArchive-Portable-${version}.exe"
+    }
+  }
+}
