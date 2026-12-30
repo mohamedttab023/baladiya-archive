@@ -82,6 +82,7 @@ function registerIpc() {
   ipcMain.handle('archive:createFile', wrap((data) => archiveDb.createFile(data)));
   ipcMain.handle('archive:updateFile', wrap((id, data) => archiveDb.updateFile(id, data)));
   ipcMain.handle('archive:deleteFile', wrap((id) => archiveDb.deleteFile(id)));
+  ipcMain.handle('archive:bulkImportFiles', wrap((payload) => archiveDb.bulkImportFiles(payload)));
 
   ipcMain.handle('archive:backupDatabase', wrap(async () => {
     const stamp = new Date().toISOString().slice(0, 10);

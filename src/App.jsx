@@ -5,6 +5,7 @@ import {
   Database,
   Download,
   Edit3,
+  FileSpreadsheet,
   FileText,
   FolderOpen,
   FolderPlus,
@@ -40,6 +41,7 @@ import {
   ShelfModal,
   TabModal
 } from './components/Modals';
+import { ImportExcelModal } from './components/ImportExcelModal';
 
 export default function App() {
   const [data, setData] = useState(null);
@@ -422,6 +424,13 @@ export default function App() {
                   </p>
                 </div>
                 <div className="page-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setModal({ type: 'importExcel', defaultDeptId: data.departments[0]?.id })}
+                  >
+                    <FileSpreadsheet size={16} /> استيراد جدول Excel
+                  </button>
                   <button type="button" className="btn btn-secondary" onClick={() => setModal({ type: 'dept', initial: null })}>
                     <FolderPlus size={16} /> إضافة مصلحة
                   </button>
@@ -566,6 +575,13 @@ export default function App() {
                     onClick={() => setModal({ type: 'dept', initial: activeDept })}
                   >
                     <Edit3 size={14} /> تعديل المصلحة
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setModal({ type: 'importExcel', defaultDeptId: activeDept.id })}
+                  >
+                    <FileSpreadsheet size={14} /> استيراد Excel
                   </button>
                   <button
                     type="button"
@@ -740,6 +756,13 @@ export default function App() {
                   <p className="page-subtitle">بحث فوري عبر جميع المصالح، التبويبات، العلب، الرفوف، وأرقام الملفات</p>
                 </div>
                 <div className="page-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setModal({ type: 'importExcel', defaultDeptId: data.departments[0]?.id })}
+                  >
+                    <FileSpreadsheet size={16} /> استيراد Excel
+                  </button>
                   <button
                     type="button"
                     className="btn btn-secondary"
@@ -1184,6 +1207,25 @@ export default function App() {
           settings={data.settings}
           onPrint={() => api.printPage()}
           onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'importExcel' && (
+        <ImportExcelModal
+          defaultDeptId={modal.defaultDeptId}
+          departments={data.departments}
+          tabs={data.tabs}
+          onClose={() => setModal(null)}
+          onImport={async (payload) => {
+            const res = await api.bulkImportFiles(payload);
+            applyState(res.state);
+            const s = res.summary;
+            setModal(null);
+            notify(
+              `تم استيراد ${s.imported} ملف (تبويبات جديدة: ${s.createdTabs} • علب جديدة: ${s.createdBoxes} • رفوف جديدة: ${s.createdShelves}${s.skipped ? ` • متخطى: ${s.skipped}` : ''})`
+            );
+            openDepartment(payload.department_id);
+          }}
         />
       )}
 

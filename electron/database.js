@@ -784,6 +784,257 @@ class ArchiveDatabase {
     return this.getBootstrap();
   }
 
+  // ---------- Bulk Excel Import & Auto-Organization ----------
+  bulkImportFiles(payload) {
+    const deptId = Number(payload?.department_id);
+    if (!deptId) throw new Error('يرجى اختيار المصلحة المستهدفة');
+    const dept = this.queryOne('SELECT * FROM departments WHERE id = ?', [deptId]);
+    if (!dept) throw new Error('المصلحة المختارة غير موجودة');
+
+    const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+    if (!rows.length) throw new Error('لا توجد صفوف صالحة للاستيراد');
+
+    const opts = {
+      default_tab_id: payload?.options?.default_tab_id ? Number(payload.options.default_tab_id) : null,
+      auto_create_tabs: payload?.options?.auto_create_tabs !== false,
+      auto_create_shelves: payload?.options?.auto_create_shelves !== false,
+      auto_create_boxes: payload?.options?.auto_create_boxes !== false,
+      auto_box_if_missing: Boolean(payload?.options?.auto_box_if_missing),
+      box_capacity: Math.max(1, Number(payload?.options?.box_capacity) || 50),
+      prefix_box_with_dept: payload?.options?.prefix_box_with_dept !== false,
+      skip_duplicates: payload?.options?.skip_duplicates !== false,
+      default_room: String(payload?.options?.default_room || 'القاعة الرئيسية').trim() || 'القاعة الرئيسية'
+    };
+
+    const deptCode = String(dept.code || 'ARC').toUpperCase();
+    const ts = nowIso();
+    const currentYear = new Date().getFullYear();
+
+    const summary = {
+      imported: 0,
+      skipped: 0,
+      createdTabs: 0,
+      createdShelves: 0,
+      createdBoxes: 0
+    };
+
+    // Build lookup caches for speed
+    const tabMap = new Map();
+    this.queryAll('SELECT * FROM tabs WHERE department_id = ?', [deptId]).forEach((t) => {
+      tabMap.set(String(t.name).trim().toLowerCase(), t);
+    });
+    let maxTabOrder = (this.queryOne('SELECT COALESCE(MAX(sort_order), -1) AS m FROM tabs WHERE department_id = ?', [deptId])?.m ?? -1);
+
+    const shelfMap = new Map();
+    this.queryAll('SELECT * FROM shelves').forEach((s) => {
+      shelfMap.set(String(s.code).trim().toUpperCase(), s);
+    });
+
+    const boxMap = new Map();
+    const boxFileCounts = new Map();
+    let maxBoxSeq = 0;
+    const boxPrefix = `${deptCode}-B`;
+    this.queryAll('SELECT b.*, (SELECT COUNT(*) FROM files f WHERE f.box_id = b.id) AS file_count FROM boxes b').forEach((b) => {
+      const codeUp = String(b.box_code).trim().toUpperCase();
+      boxMap.set(codeUp, b);
+      boxFileCounts.set(b.id, Number(b.file_count) || 0);
+      if (b.department_id === deptId && codeUp.startsWith(boxPrefix)) {
+        const n = parseInt(codeUp.slice(boxPrefix.length), 10);
+        if (!Number.isNaN(n) && n > maxBoxSeq) maxBoxSeq = n;
+      }
+    });
+
+    const existingFileNums = new Set();
+    const maxFileSeqByYear = new Map();
+    this.queryAll('SELECT file_number FROM files WHERE department_id = ?', [deptId]).forEach((f) => {
+      const fn = String(f.file_number).trim();
+      existingFileNums.add(fn.toLowerCase());
+      const m = fn.match(new RegExp(`^${deptCode}-(\\d{4})-(\\d+)$`, 'i'));
+      if (m) {
+        const y = Number(m[1]);
+        const seq = Number(m[2]);
+        if (seq > (maxFileSeqByYear.get(y) || 0)) maxFileSeqByYear.set(y, seq);
+      }
+    });
+
+    const normalizeBoxCode = (rawBox) => {
+      const clean = String(rawBox || '').trim().replace(/\s+/g, '-').toUpperCase();
+      if (!clean) return '';
+      if (!opts.prefix_box_with_dept || clean.startsWith(`${deptCode}-`)) return clean;
+      if (/^\d+$/.test(clean)) return `${deptCode}-B${clean.padStart(2, '0')}`;
+      return `${deptCode}-${clean}`;
+    };
+
+    const normalizeStatus = (raw) => {
+      const v = String(raw || '').trim().toLowerCase();
+      if (!v) return 'archived';
+      if (v.includes('معار') || v.includes('مُعار') || v.includes('borrow') || v.includes('prêt')) return 'borrowed';
+      if (v.includes('نشط') || v.includes('جاري') || v.includes('active') || v.includes('en cours')) return 'active';
+      if (v.includes('إتلاف') || v.includes('اتلاف') || v.includes('dispos')) return 'disposal';
+      return 'archived';
+    };
+
+    const nextSeqFileNumber = (year) => {
+      const y = year || currentYear;
+      const next = (maxFileSeqByYear.get(y) || 0) + 1;
+      maxFileSeqByYear.set(y, next);
+      return `${deptCode}-${y}-${String(next).padStart(4, '0')}`;
+    };
+
+    let activeAutoBox = null;
+
+    this.db.run('BEGIN TRANSACTION;');
+    try {
+      for (const row of rows) {
+        const title = String(row.title || '').trim();
+        if (!title) {
+          summary.skipped += 1;
+          continue;
+        }
+
+        // Year & Date
+        let fileDate = String(row.file_date || '').trim();
+        let year = row.year ? parseInt(String(row.year), 10) : NaN;
+        if (Number.isNaN(year) && fileDate) {
+          const ym = fileDate.match(/(\d{4})/);
+          if (ym) year = Number(ym[1]);
+        }
+        if (Number.isNaN(year) || year < 1900 || year > 2100) year = currentYear;
+
+        // File number
+        let fileNumber = String(row.file_number || '').trim();
+        if (!fileNumber) {
+          fileNumber = nextSeqFileNumber(year);
+        } else if (opts.skip_duplicates && existingFileNums.has(fileNumber.toLowerCase())) {
+          summary.skipped += 1;
+          continue;
+        }
+        existingFileNums.add(fileNumber.toLowerCase());
+
+        // Tab resolution
+        let tabId = opts.default_tab_id;
+        const tabName = String(row.tab_name || '').trim();
+        if (tabName) {
+          const key = tabName.toLowerCase();
+          if (tabMap.has(key)) {
+            tabId = tabMap.get(key).id;
+          } else if (opts.auto_create_tabs) {
+            maxTabOrder += 1;
+            this.run(
+              `INSERT INTO tabs (department_id, name, code, description, custom_fields_json, sort_order, created_at)
+               VALUES (?, ?, '', 'تم إنشاؤه تلقائياً عند استيراد Excel', '[]', ?, ?)`,
+              [deptId, tabName, maxTabOrder, ts]
+            );
+            const newTabId = this.lastInsertId();
+            tabMap.set(key, { id: newTabId, name: tabName });
+            tabId = newTabId;
+            summary.createdTabs += 1;
+          }
+        }
+
+        // Shelf resolution
+        let shelfId = null;
+        const rawShelf = String(row.shelf_code || '').trim().toUpperCase();
+        if (rawShelf) {
+          if (shelfMap.has(rawShelf)) {
+            shelfId = shelfMap.get(rawShelf).id;
+          } else if (opts.auto_create_shelves) {
+            this.run(
+              `INSERT INTO shelves (code, room, cabinet, shelf_level, capacity, department_id, notes, created_at)
+               VALUES (?, ?, '', '', 12, ?, 'تم إنشاؤه تلقائياً عند استيراد Excel', ?)`,
+              [rawShelf, opts.default_room, deptId, ts]
+            );
+            const newShelfId = this.lastInsertId();
+            const shelfObj = { id: newShelfId, code: rawShelf };
+            shelfMap.set(rawShelf, shelfObj);
+            shelfId = newShelfId;
+            summary.createdShelves += 1;
+          }
+        }
+
+        // Box resolution
+        let boxId = null;
+        const normBox = normalizeBoxCode(row.box_code);
+        if (normBox) {
+          if (boxMap.has(normBox)) {
+            const existingBox = boxMap.get(normBox);
+            boxId = existingBox.id;
+            // If existing box has no shelf yet and row provides one, link it
+            if (!existingBox.shelf_id && shelfId) {
+              this.run('UPDATE boxes SET shelf_id = ? WHERE id = ?', [shelfId, boxId]);
+              existingBox.shelf_id = shelfId;
+            }
+          } else if (opts.auto_create_boxes) {
+            const boxLabel = tabName ? `${tabName} (${year})` : `علبة مستوردة ${normBox}`;
+            this.run(
+              `INSERT INTO boxes (box_code, department_id, tab_id, shelf_id, label, year_from, year_to, capacity, status, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 'تم إنشاؤها تلقائياً عند استيراد Excel', ?)`,
+              [normBox, deptId, tabId || null, shelfId || null, boxLabel, year, year, opts.box_capacity, ts]
+            );
+            const newBoxId = this.lastInsertId();
+            boxMap.set(normBox, { id: newBoxId, box_code: normBox, department_id: deptId, shelf_id: shelfId });
+            boxFileCounts.set(newBoxId, 0);
+            boxId = newBoxId;
+            summary.createdBoxes += 1;
+          }
+        } else if (opts.auto_box_if_missing) {
+          if (!activeAutoBox || (boxFileCounts.get(activeAutoBox.id) || 0) >= opts.box_capacity) {
+            maxBoxSeq += 1;
+            const autoCode = `${deptCode}-B${String(maxBoxSeq).padStart(2, '0')}`;
+            const autoLabel = `${dept.name} — دفعة استيراد ${year} (${maxBoxSeq})`;
+            this.run(
+              `INSERT INTO boxes (box_code, department_id, tab_id, shelf_id, label, year_from, year_to, capacity, status, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 'توزيع تلقائي عند استيراد Excel', ?)`,
+              [autoCode, deptId, tabId || null, shelfId || null, autoLabel, year, year, opts.box_capacity, ts]
+            );
+            const newBoxId = this.lastInsertId();
+            activeAutoBox = { id: newBoxId, box_code: autoCode, department_id: deptId, shelf_id: shelfId };
+            boxMap.set(autoCode, activeAutoBox);
+            boxFileCounts.set(newBoxId, 0);
+            summary.createdBoxes += 1;
+          }
+          boxId = activeAutoBox.id;
+        }
+
+        if (boxId) {
+          boxFileCounts.set(boxId, (boxFileCounts.get(boxId) || 0) + 1);
+        }
+
+        this.run(
+          `INSERT INTO files (
+            file_number, department_id, tab_id, box_id, title, concerned_party,
+            file_date, year, status, retention_years, borrowed_by, keywords,
+            custom_values_json, notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 10, '', ?, '{}', ?, ?, ?)`,
+          [
+            fileNumber,
+            deptId,
+            tabId || null,
+            boxId || null,
+            title,
+            String(row.concerned_party || '').trim(),
+            fileDate,
+            year,
+            normalizeStatus(row.status),
+            String(row.keywords || '').trim(),
+            String(row.notes || '').trim(),
+            ts,
+            ts
+          ]
+        );
+        summary.imported += 1;
+      }
+      this.db.run('COMMIT;');
+    } catch (err) {
+      this.db.run('ROLLBACK;');
+      throw err;
+    }
+
+    this.persist();
+    return { summary, state: this.getBootstrap() };
+  }
+
+
   // ---------- Backup & Restore ----------
   exportToFile(destPath) {
     this.persist();

@@ -449,6 +449,98 @@ export const api = {
     return hydrateBrowserState(raw);
   },
 
+  async bulkImportFiles(payload) {
+    if (isDesktop) return unwrap(window.archiveAPI.bulkImportFiles(payload));
+    const raw = loadRaw();
+    const deptId = Number(payload?.department_id);
+    const dept = raw.departments.find((d) => d.id === deptId);
+    if (!dept) throw new Error('المصلحة المختارة غير موجودة');
+    const opts = payload?.options || {};
+    const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+    const summary = { imported: 0, skipped: 0, createdTabs: 0, createdShelves: 0, createdBoxes: 0 };
+    const ts = new Date().toISOString();
+    const deptCode = (dept.code || 'ARC').toUpperCase();
+    const existingNums = new Set(raw.files.filter((f) => f.department_id === deptId).map((f) => String(f.file_number).toLowerCase()));
+    const boxCap = Math.max(1, Number(opts.box_capacity) || 50);
+
+    for (const row of rows) {
+      const title = String(row.title || '').trim();
+      if (!title) { summary.skipped += 1; continue; }
+      const year = Number(row.year) || new Date().getFullYear();
+      let fileNumber = String(row.file_number || '').trim();
+      if (!fileNumber) {
+        fileNumber = `${deptCode}-${year}-${String(raw.files.length + 1).padStart(4, '0')}`;
+      } else if (opts.skip_duplicates !== false && existingNums.has(fileNumber.toLowerCase())) {
+        summary.skipped += 1;
+        continue;
+      }
+      existingNums.add(fileNumber.toLowerCase());
+
+      let tabId = opts.default_tab_id ? Number(opts.default_tab_id) : null;
+      const tabName = String(row.tab_name || '').trim();
+      if (tabName) {
+        let t = raw.tabs.find((x) => x.department_id === deptId && x.name.toLowerCase() === tabName.toLowerCase());
+        if (!t && opts.auto_create_tabs !== false) {
+          t = { id: nextId(raw.tabs), department_id: deptId, name: tabName, code: '', description: '', custom_fields: [], sort_order: raw.tabs.length, created_at: ts };
+          raw.tabs.push(t);
+          summary.createdTabs += 1;
+        }
+        if (t) tabId = t.id;
+      }
+
+      let shelfId = null;
+      const shelfCode = String(row.shelf_code || '').trim().toUpperCase();
+      if (shelfCode) {
+        let s = raw.shelves.find((x) => x.code.toUpperCase() === shelfCode);
+        if (!s && opts.auto_create_shelves !== false) {
+          s = { id: nextId(raw.shelves), code: shelfCode, room: opts.default_room || 'القاعة الرئيسية', cabinet: '', shelf_level: '', capacity: 12, department_id: deptId, notes: '', created_at: ts };
+          raw.shelves.push(s);
+          summary.createdShelves += 1;
+        }
+        if (s) shelfId = s.id;
+      }
+
+      let boxId = null;
+      const rawBox = String(row.box_code || '').trim().replace(/\s+/g, '-').toUpperCase();
+      if (rawBox) {
+        const boxCode = opts.prefix_box_with_dept !== false && !rawBox.startsWith(`${deptCode}-`)
+          ? (/^\d+$/.test(rawBox) ? `${deptCode}-B${rawBox.padStart(2, '0')}` : `${deptCode}-${rawBox}`)
+          : rawBox;
+        let b = raw.boxes.find((x) => x.box_code.toUpperCase() === boxCode);
+        if (!b && opts.auto_create_boxes !== false) {
+          b = { id: nextId(raw.boxes), box_code: boxCode, department_id: deptId, tab_id: tabId, shelf_id: shelfId, label: tabName ? `${tabName} (${year})` : boxCode, year_from: year, year_to: year, capacity: boxCap, status: 'open', notes: '', created_at: ts };
+          raw.boxes.push(b);
+          summary.createdBoxes += 1;
+        }
+        if (b) boxId = b.id;
+      }
+
+      raw.files.push({
+        id: nextId(raw.files),
+        file_number: fileNumber,
+        department_id: deptId,
+        tab_id: tabId,
+        box_id: boxId,
+        title,
+        concerned_party: String(row.concerned_party || '').trim(),
+        file_date: String(row.file_date || '').trim(),
+        year,
+        status: 'archived',
+        retention_years: 10,
+        borrowed_by: '',
+        keywords: String(row.keywords || '').trim(),
+        custom_values: {},
+        notes: String(row.notes || '').trim(),
+        created_at: ts,
+        updated_at: ts
+      });
+      summary.imported += 1;
+    }
+
+    saveRaw(raw);
+    return { summary, state: hydrateBrowserState(raw) };
+  },
+
   async backupDatabase() {
     if (isDesktop) return unwrap(window.archiveAPI.backupDatabase());
     const raw = loadRaw();

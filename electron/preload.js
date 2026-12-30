@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('archiveAPI', {
   createFile: (data) => ipcRenderer.invoke('archive:createFile', data),
   updateFile: (id, data) => ipcRenderer.invoke('archive:updateFile', id, data),
   deleteFile: (id) => ipcRenderer.invoke('archive:deleteFile', id),
+  bulkImportFiles: (payload) => ipcRenderer.invoke('archive:bulkImportFiles', payload),
 
   backupDatabase: () => ipcRenderer.invoke('archive:backupDatabase'),
   restoreDatabase: () => ipcRenderer.invoke('archive:restoreDatabase'),
